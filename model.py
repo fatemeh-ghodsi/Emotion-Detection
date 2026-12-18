@@ -1,126 +1,225 @@
-# train.py
+"""Train and evaluate the ISEAR emotion classifier.
+
+The test set is held out until the final evaluation. The tokenizer is fitted
+only on the training partition to avoid vocabulary leakage.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pickle
+import random
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import spacy
 import tensorflow as tf
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.metrics import classification_report, confusion_matrix
 from sklearn.model_selection import train_test_split
-from tensorflow.keras.preprocessing.text import Tokenizer
-from tensorflow.keras.preprocessing.sequence import pad_sequences
+from sklearn.preprocessing import LabelEncoder
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
+from tensorflow.keras.layers import (
+    BatchNormalization,
+    Bidirectional,
+    Dense,
+    Dropout,
+    Embedding,
+    LSTM,
+    SpatialDropout1D,
+)
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Embedding, SpatialDropout1D, Bidirectional, LSTM, BatchNormalization, Dropout, Dense
-from tensorflow.keras.callbacks import EarlyStopping
-from tensorflow.keras import regularizers
+from tensorflow.keras.preprocessing.sequence import pad_sequences
+from tensorflow.keras.preprocessing.text import Tokenizer
 
 
-def load_and_clean_data(filepath):
-    # Load dataset
-    df = pd.read_csv(filepath)
-    print('Before removing extra rows:', df.shape)
-    # Remove rows with "No response" in the second column (case insensitive)
-    df.drop(df[df.iloc[:, 1].astype(str).str.lower().str.contains(r'no\s*response', na=False)].index, inplace=True)
-    print('After removing "No response" rows:', df.shape)
-    df = df.reset_index(drop=True)
-    return df
+SEED = 42
+MAX_LENGTH = 100
+MAX_WORDS = 30_000
 
 
-def tokenize_texts(texts, nlp):
-    # Tokenize texts with spaCy, lowercase, remove punctuation and spaces
-    docs = nlp.pipe(texts, batch_size=50, disable=['parser', 'ner'])
-    tokenized_texts = [
-        [token.text.lower() for token in doc if not token.is_punct and not token.is_space]
-        for doc in docs
+def set_seeds(seed: int = SEED) -> None:
+    """Set Python, NumPy and TensorFlow seeds for repeatable experiments."""
+    random.seed(seed)
+    np.random.seed(seed)
+    tf.keras.utils.set_random_seed(seed)
+
+
+def load_and_clean_data(filepath: Path) -> tuple[list[str], np.ndarray]:
+    """Read the first two CSV columns as emotion labels and text."""
+    if not filepath.exists():
+        raise FileNotFoundError(
+            f"Dataset not found: {filepath}. Download ISEAR and pass its CSV path "
+            "with --data."
+        )
+
+    frame = pd.read_csv(filepath)
+    if frame.shape[1] < 2:
+        raise ValueError("Expected at least two columns: emotion label and text.")
+
+    frame = frame.iloc[:, :2].copy()
+    frame.columns = ["label", "text"]
+    frame = frame.dropna(subset=["label", "text"])
+    frame["label"] = frame["label"].astype(str).str.strip()
+    frame["text"] = frame["text"].astype(str).str.strip()
+    frame = frame[
+        frame["text"].ne("")
+        & ~frame["text"].str.contains(r"no\s*response", case=False, na=False)
     ]
-    # Join tokens back to strings for Keras Tokenizer
-    return [' '.join(tokens) for tokens in tokenized_texts]
+    if frame.empty:
+        raise ValueError("No usable rows remain after cleaning the dataset.")
+
+    return frame["text"].tolist(), frame["label"].to_numpy()
 
 
-def main():
-    SEED = 42
-    np.random.seed(SEED)
-    tf.random.set_seed(SEED)
+def preprocess_texts(texts: list[str], nlp) -> list[str]:
+    """Lowercase and remove punctuation/whitespace using batched spaCy."""
+    cleaned = []
+    for doc in nlp.pipe(texts, batch_size=64):
+        tokens = [
+            token.text.lower()
+            for token in doc
+            if not token.is_punct and not token.is_space
+        ]
+        cleaned.append(" ".join(tokens))
+    return cleaned
 
-    # Load spaCy model with disabled unnecessary components for speed
-    nlp = spacy.load('en_core_web_sm', disable=['parser', 'ner'])
 
-    # Update this path to your dataset location
-    data_path = "data\isear.csv"
-
-    # Load and clean data
-    df = load_and_clean_data(data_path)
-
-    # Extract texts and labels
-    texts = df.iloc[:, 1].tolist()
-    labels = df.iloc[:, 0].values.reshape(-1, 1)
-
-    # Tokenize and preprocess texts
-    cleaned_texts = tokenize_texts(texts, nlp)
-
-    # Tokenize texts with Keras Tokenizer
-    tokenizer = Tokenizer()
-    tokenizer.fit_on_texts(cleaned_texts)
-    sequences = tokenizer.texts_to_sequences(cleaned_texts)
-
-    max_length = 100  # max sequence length for padding
-    X = pad_sequences(sequences, maxlen=max_length, padding='post')
-
-    # One-hot encode labels
-    encoder = OneHotEncoder(handle_unknown='ignore', sparse_output=False)
-    y = encoder.fit_transform(labels)
-
-    # Train-test split
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.20, random_state=SEED
+def build_model(vocab_size: int, num_classes: int) -> Sequential:
+    model = Sequential(
+        [
+            tf.keras.Input(shape=(MAX_LENGTH,)),
+            Embedding(input_dim=vocab_size, output_dim=50),
+            SpatialDropout1D(0.3),
+            Bidirectional(
+                LSTM(128, return_sequences=True, dropout=0.3, recurrent_dropout=0.3)
+            ),
+            Bidirectional(LSTM(64, dropout=0.3, recurrent_dropout=0.3)),
+            BatchNormalization(),
+            Dropout(0.5),
+            Dense(
+                num_classes,
+                activation="softmax",
+                kernel_regularizer=tf.keras.regularizers.l2(0.001),
+            ),
+        ]
     )
-
-    print(f"X_train shape: {X_train.shape}")
-    print(f"X_test shape: {X_test.shape}")
-    print(f"y_train shape: {y_train.shape}")
-    print(f"y_test shape: {y_test.shape}")
-
-    # Model parameters
-    vocab_size = len(tokenizer.word_index) + 1
-    embedding_dim = 50
-    num_classes = y.shape[1]
-
-    # Build model
-    model = Sequential()
-    model.add(Embedding(input_dim=vocab_size, output_dim=embedding_dim, input_length=max_length))
-    model.add(SpatialDropout1D(0.3))
-    model.add(Bidirectional(LSTM(128, return_sequences=True, dropout=0.3, recurrent_dropout=0.3)))
-    model.add(Bidirectional(LSTM(64, dropout=0.3, recurrent_dropout=0.3)))
-    model.add(BatchNormalization())
-    model.add(Dropout(0.5))
-    model.add(Dense(num_classes, activation='softmax', kernel_regularizer=regularizers.l2(0.001)))
-
     model.compile(
-        loss='categorical_crossentropy',
         optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
-        metrics=['accuracy']
+        loss="sparse_categorical_crossentropy",
+        metrics=["accuracy"],
+    )
+    return model
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train the ISEAR emotion classifier.")
+    parser.add_argument("--data", type=Path, default=Path("data/isear.csv"))
+    parser.add_argument("--output", type=Path, default=Path("artifacts"))
+    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--batch-size", type=int, default=64)
+    args = parser.parse_args()
+
+    set_seeds()
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    texts, raw_labels = load_and_clean_data(args.data)
+    labels = LabelEncoder()
+    encoded_labels = labels.fit_transform(raw_labels)
+
+    # Split before fitting the tokenizer. Stratification preserves class ratios.
+    train_texts, temp_texts, y_train, y_temp = train_test_split(
+        texts, encoded_labels, test_size=0.30, random_state=SEED,
+        stratify=encoded_labels,
+    )
+    val_texts, test_texts, y_val, y_test = train_test_split(
+        temp_texts, y_temp, test_size=0.50, random_state=SEED,
+        stratify=y_temp,
     )
 
-    model.summary()
+    nlp = spacy.load("en_core_web_sm", disable=["parser", "ner"])
+    train_texts = preprocess_texts(train_texts, nlp)
+    val_texts = preprocess_texts(val_texts, nlp)
+    test_texts = preprocess_texts(test_texts, nlp)
 
-    # Setup early stopping callback
-    early_stopping = EarlyStopping(monitor='val_loss', patience=5, restore_best_weights=True)
+    tokenizer = Tokenizer(num_words=MAX_WORDS, oov_token="<OOV>")
+    tokenizer.fit_on_texts(train_texts)
 
-    # Fit model with validation on test data (consider splitting train for validation if desired)
-    history = model.fit(
-        X_train,
+    def encode(items: list[str]) -> np.ndarray:
+        sequences = tokenizer.texts_to_sequences(items)
+        return pad_sequences(sequences, maxlen=MAX_LENGTH, padding="post")
+
+    x_train, x_val, x_test = map(encode, (train_texts, val_texts, test_texts))
+
+    model = build_model(
+        vocab_size=min(len(tokenizer.word_index) + 1, MAX_WORDS),
+        num_classes=len(labels.classes_),
+    )
+    best_model_path = args.output / "best_model.keras"
+    callbacks = [
+        EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True),
+        ModelCheckpoint(
+            filepath=str(best_model_path),
+            monitor="val_loss",
+            save_best_only=True,
+        ),
+    ]
+
+    model.fit(
+        x_train,
         y_train,
-        epochs=30,
-        batch_size=64,
-        validation_data=(X_test, y_test),
-        callbacks=[early_stopping],
-        verbose=1
+        validation_data=(x_val, y_val),
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        callbacks=callbacks,
+        verbose=1,
     )
 
-    # Evaluate model on test set
-    test_loss, test_accuracy = model.evaluate(X_test, y_test)
-    print(f'Test loss: {test_loss:.4f}, Test accuracy: {test_accuracy:.4f}')
+    # Evaluate exactly once on the untouched test partition.
+    test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
+    probabilities = model.predict(x_test, verbose=0)
+    predictions = probabilities.argmax(axis=1)
+    report = classification_report(
+        y_test,
+        predictions,
+        labels=np.arange(len(labels.classes_)),
+        target_names=labels.classes_,
+        output_dict=True,
+        zero_division=0,
+    )
+    matrix = confusion_matrix(
+        y_test, predictions, labels=np.arange(len(labels.classes_))
+    )
+
+    with (args.output / "tokenizer.pkl").open("wb") as file:
+        pickle.dump(tokenizer, file)
+    (args.output / "labels.json").write_text(
+        json.dumps(labels.classes_.tolist(), indent=2), encoding="utf-8"
+    )
+    (args.output / "classification_report.json").write_text(
+        json.dumps(report, indent=2), encoding="utf-8"
+    )
+    pd.DataFrame(
+        matrix, index=labels.classes_, columns=labels.classes_
+    ).to_csv(args.output / "confusion_matrix.csv")
+    (args.output / "metrics.json").write_text(
+        json.dumps(
+            {
+                "test_loss": float(test_loss),
+                "test_accuracy": float(test_accuracy),
+                "seed": SEED,
+                "max_length": MAX_LENGTH,
+                "max_words": MAX_WORDS,
+                "split": {"train": 0.70, "validation": 0.15, "test": 0.15},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    print(f"Test loss: {test_loss:.4f}")
+    print(f"Test accuracy: {test_accuracy:.4f}")
+    print(f"Evaluation artifacts saved to: {args.output.resolve()}")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-
