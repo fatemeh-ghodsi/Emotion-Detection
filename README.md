@@ -1,64 +1,100 @@
-#Emotion Detection using Bidirectional LSTM
-This project is a Deep Learning-based NLP application that classifies text into emotional categories (such as joy, fear, anger, etc.) using the ISEAR (International Survey on Emotion Antecedents and Reactions) dataset. It leverages spaCy for advanced preprocessing and a Stacked Bidirectional LSTM for high-accuracy sequence modeling.
+# Emotion Detection with a Bidirectional LSTM
 
-🚀 Overview
-The core of this project is a neural network designed to understand the context and sentiment of human language. By processing text in both forward and backward directions, the model captures nuances that simpler models might miss.
+A deep-learning NLP project that classifies short text into emotion categories using the ISEAR dataset. The current baseline is a stacked Bidirectional LSTM built with TensorFlow/Keras and spaCy preprocessing.
 
-🛠️ Tech Stack
-Language: Python 3.x
+> **Reproducibility note:** this repository does not include the ISEAR dataset. No performance number is claimed here; run the experiment locally and use the generated test metrics when reporting results.
 
-NLP: spaCy (en_core_web_sm)
+## What the project does
 
-Deep Learning: TensorFlow 2.x / Keras
+- Cleans the ISEAR text/label columns and removes empty or “No response” entries.
+- Uses spaCy to lowercase and tokenize text.
+- Trains a stacked Bi-LSTM classifier.
+- Separates training, validation, and test data with stratification.
+- Fits the vocabulary on the training partition only, preventing vocabulary leakage.
+- Evaluates the held-out test set once and exports per-class metrics and a confusion matrix.
 
-Data Processing: Pandas, NumPy, Scikit-learn
+## Model
 
-🏗️ Model Architecture
-The model is built with the following layers to ensure robust feature extraction and prevent overfitting:
+| Component | Configuration |
+|---|---|
+| Embedding | 50 dimensions |
+| Spatial dropout | 0.3 |
+| Bi-LSTM | 128 units, return sequences |
+| Bi-LSTM | 64 units |
+| Regularization | Batch normalization, dropout 0.5, L2 |
+| Output | Softmax over emotion classes |
+| Optimizer | Adam, learning rate 0.001 |
+| Loss | Sparse categorical cross-entropy |
+| Early stopping | Validation loss, patience 5 |
 
-Embedding Layer: Maps words to dense vectors of 50 dimensions.
+## Setup
 
-SpatialDropout1D (0.3): Prevents overfitting by dropping entire 1D feature maps.
+Python 3.10 or 3.11 is recommended. TensorFlow compatibility varies by operating system and Python version.
 
-Stacked Bi-LSTM: * Layer 1: 128 units (returns sequences).
+```bash
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS/Linux:
+source .venv/bin/activate
 
-Layer 2: 64 units.
-
-Batch Normalization: Accelerates training and provides stability.
-
-Dropout (0.5): Further regularizes the network.
-
-Dense Output: Uses Softmax activation with L2 Regularization for multi-class classification.
-
-📋 Prerequisites
-Before running the code, install the required dependencies:
-
-Bash
-
-pip install numpy pandas spacy tensorflow scikit-learn
+python -m pip install --upgrade pip
+pip install numpy pandas spacy scikit-learn tensorflow
 python -m spacy download en_core_web_sm
-📂 Dataset Structure
-The script is designed for the isear.csv dataset. It expects:
+```
 
-Column 0: Emotion Labels.
+## Dataset
 
-Column 1: Textual data.
+Obtain the ISEAR dataset separately and place the CSV at `data/isear.csv`. The training script expects:
+- Column 1: emotion label
+- Column 2: text
 
-The script automatically filters out rows with "No response" to ensure high-quality training data.
+The script reads the first two columns, so the CSV may use different header names. Make sure you have permission to use and redistribute the dataset; it is intentionally not committed to this repository.
 
-⚙️ Usage
-Prepare your data: Ensure your isear.csv is in the correct directory (update the data_path in train.py if necessary).
+## Train and evaluate
 
-Train the model:
+From the repository root:
 
-Bash
+```bash
+python model.py --data data/isear.csv --output artifacts
+```
 
-python train.py
-Monitoring: The script includes an EarlyStopping callback that monitors val_loss and stops training once the model stops improving, restoring the best weights automatically.
+Optional arguments:
 
-📊 Performance Features
-Custom Tokenization: Combines spaCy's linguistic precision with Keras's sequence processing.
+```bash
+python model.py --data path/to/isear.csv --output artifacts --epochs 40 --batch-size 32
+```
 
-Class Encoding: Uses One-Hot Encoding for multi-class label representation.
+The split is 70% training, 15% validation, and 15% test. A fixed random seed (42) is used for reproducibility. The test partition is not used for early stopping or model selection.
 
-Optimization: Uses the Adam optimizer with a learning rate of 0.001.
+## Generated artifacts
+
+The `artifacts/` directory is created when training runs:
+
+| File | Description |
+|---|---|
+| `best_model.keras` | Best model checkpoint selected by validation loss |
+| `tokenizer.pkl` | Fitted Keras tokenizer |
+| `labels.json` | Class order used by the model |
+| `metrics.json` | Held-out test loss, accuracy, and experiment settings |
+| `classification_report.json` | Per-class precision, recall, and F1-score |
+| `confusion_matrix.csv` | Confusion matrix for error analysis |
+
+Do not compare experiments using test metrics repeatedly. Use the validation set for model and hyperparameter selection, then reserve the test set for final reporting.
+
+## Limitations and next steps
+
+- Results depend on the exact ISEAR data version, preprocessing, and runtime environment.
+- A random stratified split is used; for stronger comparisons, add repeated seeds or cross-validation.
+- The model is a baseline, not a production emotion detector. Emotion labels are subjective and context-dependent; predictions should not be used to make consequential decisions about people.
+- Useful future experiments include a TF-IDF + linear model baseline, pretrained transformer fine-tuning, calibration, and qualitative error analysis.
+
+## Project structure
+
+```text
+Emotion-Detection/
+├── data/                 # Local dataset (not tracked)
+├── artifacts/            # Generated model and evaluation outputs
+├── model.py              # Training and evaluation entry point
+└── README.md
+```
