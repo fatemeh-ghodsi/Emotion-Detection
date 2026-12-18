@@ -82,6 +82,33 @@ The `artifacts/` directory is created when training runs:
 
 Do not compare experiments using test metrics repeatedly. Use the validation set for model and hyperparameter selection, then reserve the test set for final reporting.
 
+
+## Transformer experiment (DistilBERT)
+
+A second, independent training pipeline fine-tunes a pretrained Transformer so its results can be compared with the Bi-LSTM baseline. It uses the same ISEAR CSV convention and a stratified 70/15/15 split.
+
+Install the optional dependencies. Install PyTorch using the official selector for your operating system and hardware, then install the remaining packages:
+
+```bash
+pip install -r requirements-transformers.txt
+```
+
+Run the experiment:
+
+```bash
+python train_transformer.py --data data/isear.csv --output transformer_artifacts
+```
+
+Useful options:
+
+```bash
+python train_transformer.py --model-name distilbert-base-uncased --epochs 4 --batch-size 16 --max-length 256 --learning-rate 2e-5
+```
+
+The script selects the best checkpoint using **validation macro-F1**, applies early stopping, reloads that checkpoint, and evaluates the test set only at the end. It exports the fine-tuned model/tokenizer, training history, per-class classification report, confusion matrix, and test metrics to `transformer_artifacts/`.
+
+For a fair comparison, run both pipelines against the same dataset version and split seed. Compare test macro-F1 and per-class F1 in addition to accuracy; do not tune either model against the test set. Transformer training downloads pretrained weights and may require a GPU for practical training speed. The first run requires an internet connection to download the model.
+
 ## Limitations and next steps
 
 - Results depend on the exact ISEAR data version, preprocessing, and runtime environment.
